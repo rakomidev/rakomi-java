@@ -1,0 +1,137 @@
+name: CI
+
+# Pull requests (including release pull requests) and pushes to main: build and test both modules, run the
+# Android lint and the Java-friendliness check of the public API, build the two quickstarts in examples/ against
+# the sources in this repository, and check that the release scripts load. Every Monday the same jobs run again,
+# so a break that comes from outside this repository (a new toolchain release) shows up within the week.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 3 * * 1" # Mondays 03:00 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # "Before the first release" is one signal for every job: the version file that .github/release-surface.json names
+      # is absent (the same signal the mirror sync uses). Until then this repository holds .github/ only, so a job with
+      # nothing to build says so and passes. Once the file is there every step runs, and a missing file fails it.
+      - name: Is there a release yet?
+        id: sources
+        run: |
+          VERSION_FILE="$(node -p "JSON.parse(require('node:fs').readFileSync('.github/release-surface.json', 'utf8')).version.file")"
+          if [ -f "${VERSION_FILE}" ]; then
+            echo "present=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "present=false" >> "${GITHUB_OUTPUT}"
+            echo "::notice::no sources yet (${VERSION_FILE} is missing, no release so far): the build runs from the first release pull request on."
+          fi
+
+      - name: Core tests and the Java-friendliness check of the public API
+        if: steps.sources.outputs.present == 'true'
+        run: ./gradlew --no-daemon --console=plain :core:test :core:checkJavaFriendlyApi
+
+      - name: Android unit tests and lint
+        if: steps.sources.outputs.present == 'true'
+        run: ./gradlew --no-daemon --console=plain :android:testDebugUnitTest :android:lintDebug
+
+  # The quickstarts depend on the modules in this repository, so a change to the SDK that breaks an app fails here.
+  # No secret, no signing.
+  quickstart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # "Before the first release" is one signal for every job: the version file that .github/release-surface.json names
+      # is absent (the same signal the mirror sync uses). Until then this repository holds .github/ only, so a job with
+      # nothing to build says so and passes. Once the file is there every step runs, and a missing file fails it.
+      - name: Is there a release yet?
+        id: sources
+        run: |
+          VERSION_FILE="$(node -p "JSON.parse(require('node:fs').readFileSync('.github/release-surface.json', 'utf8')).version.file")"
+          if [ -f "${VERSION_FILE}" ]; then
+            echo "present=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "present=false" >> "${GITHUB_OUTPUT}"
+            echo "::notice::no sources yet (${VERSION_FILE} is missing, no release so far): the quickstart build runs from the first release pull request on."
+          fi
+
+      - name: Build the Android quickstart
+        if: steps.sources.outputs.present == 'true'
+        working-directory: examples/quickstart-android
+        run: ./gradlew --no-daemon --console=plain assembleDebug
+
+      - name: Build the Java quickstart
+        if: steps.sources.outputs.present == 'true'
+        working-directory: examples/quickstart-java
+        run: ./gradlew --no-daemon --console=plain build
+
+  release-scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      # "Before the first release" is one signal for every job: the version file that .github/release-surface.json names
+      # is absent (the same signal the mirror sync uses). Until then this repository holds .github/ only, so a job with
+      # nothing to build says so and passes. Once the file is there every step runs, and a missing file fails it.
+      - name: Is there a release yet?
+        id: sources
+        run: |
+          VERSION_FILE="$(node -p "JSON.parse(require('node:fs').readFileSync('.github/release-surface.json', 'utf8')).version.file")"
+          if [ -f "${VERSION_FILE}" ]; then
+            echo "present=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "present=false" >> "${GITHUB_OUTPUT}"
+            echo "::notice::no sources yet (${VERSION_FILE} is missing, no release so far): the version and SBOM check runs from the first release pull request on."
+          fi
+
+      - name: The release scripts load and the declared version matches the SBOM
+        run: |
+          set -euo pipefail
+          for F in .github/scripts/*.mjs .github/scripts/lib/*.mjs; do node --check "${F}"; done
+          if [ "${{ steps.sources.outputs.present }}" != "true" ]; then exit 0; fi
+          node --input-type=module -e "
+            import { readFileSync } from 'node:fs'
+            import { SURFACE, readDeclaredVersion, sbomViolations } from './.github/scripts/lib/release-source-surface.mjs'
+            const v = readDeclaredVersion(readFileSync(SURFACE.versionFile, 'utf8'))
+            const bad = v ? sbomViolations(readFileSync(SURFACE.sbom, 'utf8'), v) : ['no declared version']
+            if (bad.length) { console.error(bad.join('\n')); process.exit(1) }
+            console.log(SURFACE.package + ' ' + v)
+          "
