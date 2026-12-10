@@ -1,0 +1,11 @@
+# Secret scan of a release tag commit (publish.yml). The default gitleaks rules apply in full; the
+# exception below is a test fixture, limited to one rule and the fixture directories.
+title = "rakomi-java release scan"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Signed test tokens of the verifier tests; their key sets hold public keys only"
+targetRules = ["jwt"]
+paths = ['''(^|/)src/(test|androidTest)/resources/.*\.json$''']

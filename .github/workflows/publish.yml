@@ -1,0 +1,162 @@
+name: Publish (Maven Central)
+
+# Runs on a release tag created by release-tag.yml (`v` followed by the SemVer of the release). It proves the
+# tag commit is the reviewed head of a merged pull request, checks its commit identity and scans its tree for
+# secrets, then builds both artifacts (rakomi-jvm and rakomi-android), signs them, uploads them to Maven Central
+# through the Central Portal API and reads them back from repo1.maven.org, verifying bytes, checksums and
+# signatures against what was built. It never creates or moves a tag.
+#
+# The publish job is the only job with the release environment and its secrets; they are named only on the
+# steps that use them. The job runs on a GitHub-hosted runner of this public repository.
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  reviewed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Assert the repository is public on a durable sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_REPO: rakomidev/rakomi-java
+        run: |
+          set -euo pipefail
+          VIS="$(gh repo view "${EXPECTED_REPO}" --json visibility --jq '.visibility')"
+          if [ "${VIS}" != "PUBLIC" ]; then
+            echo "ERROR: repository visibility is '${VIS}', not PUBLIC"
+            exit 1
+          fi
+          if [ "${#GITHUB_SHA}" -ne 40 ]; then
+            echo "ERROR: no durable 40-hex commit sha for this release"
+            exit 1
+          fi
+
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Assert the tag commit is the reviewed head merged into the default branch
+        env:
+          TAG_REF: ${{ github.ref }}
+          TAG_SHA: ${{ github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: node .github/scripts/check-release-tag-reviewed.mjs
+
+      - name: Assert the tag names the version and SBOM of the tag commit
+        id: version
+        env:
+          TAG_REF: ${{ github.ref }}
+          TAG_SHA: ${{ github.sha }}
+        run: node .github/scripts/release-tag-version.mjs
+
+      - name: Commit identity of the tag commit (release role mailbox only)
+        run: node .github/scripts/check-build-identity.mjs --ref "${GITHUB_SHA}"
+
+      # The sha256 is the release's own published checksum, pinned here (not read from the release at run
+      # time): https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_checksums.txt
+      - name: Install gitleaks (pinned version and release checksum)
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}"
+          TGZ="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "${TGZ}" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${TGZ}"
+          echo "${GITLEAKS_SHA256}  ${TGZ}" | sha256sum -c -
+          tar -xzf "${TGZ}" gitleaks
+          sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+
+      # Refuses a .gitleaksignore or an inline allow marker anywhere in the tree before gitleaks runs.
+      - name: Secret scan of the tag commit tree (gitleaks, default rules, no suppressions, fails closed)
+        run: node .github/scripts/secret-scan-tree.mjs --ref "${GITHUB_SHA}"
+
+  publish:
+    needs: reviewed
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # Builds and tests both modules, then writes the signed publications (artifacts, sources and javadoc jars,
+      # POM, module metadata, `.asc` signatures, checksums) into a local Maven repository. The signing key is read
+      # from the environment by the build and kept in memory; nothing is written to disk.
+      - name: Build, test, sign and stage both artifacts
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon --console=plain build publishAllPublicationsToStagingRepository
+
+      - name: Bundle the staged repository
+        env:
+          VERSION: ${{ needs.reviewed.outputs.version }}
+        run: node .github/scripts/maven-central.mjs bundle --staging build/staging-repo --version "${VERSION}" --out "${RUNNER_TEMP}/central-bundle.zip"
+
+      - name: Upload the bundle to the Central Portal (automatic release)
+        id: upload
+        env:
+          VERSION: ${{ needs.reviewed.outputs.version }}
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+        run: node .github/scripts/maven-central.mjs upload --bundle "${RUNNER_TEMP}/central-bundle.zip" --name "rakomi-java ${VERSION}"
+
+      - name: Wait for the deployment to be published
+        env:
+          DEPLOYMENT_ID: ${{ steps.upload.outputs.deployment-id }}
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+        run: node .github/scripts/maven-central.mjs await --id "${DEPLOYMENT_ID}"
+
+      # Reads rakomi-jvm and rakomi-android back from repo1.maven.org and compares them with the build: the
+      # bytes, the published SHA-1 and the signature, which must be by the key named in VERIFY.md.
+      - name: Read both artifacts back from Maven Central and verify them
+        env:
+          VERSION: ${{ needs.reviewed.outputs.version }}
+          RELEASE_KEY_FINGERPRINT: ${{ vars.RELEASE_KEY_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASE_KEY_FINGERPRINT}" ]; then
+            echo "ERROR: the release key fingerprint is not configured"
+            exit 1
+          fi
+          gpg --batch --keyserver hkps://keys.openpgp.org --recv-keys "${RELEASE_KEY_FINGERPRINT}"
+          node .github/scripts/maven-central.mjs read-back --staging build/staging-repo --version "${VERSION}"
