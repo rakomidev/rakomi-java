@@ -54,7 +54,7 @@ jobs:
 
       - name: Android unit tests and lint
         if: steps.sources.outputs.present == 'true'
-        run: ./gradlew --no-daemon --console=plain :android:testDebugUnitTest :android:lintDebug
+        run: ./gradlew --no-daemon --console=plain :android:testDebugUnitTest :android:lintDebug :android-compose:testDebugUnitTest :android-compose:lintDebug
 
   # The quickstarts depend on the modules in this repository, so a change to the SDK that breaks an app fails here.
   # No secret, no signing.

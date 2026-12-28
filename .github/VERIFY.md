@@ -1,10 +1,11 @@
 # Verify rakomi-java releases
 
-A release of rakomi-java is a tag `vX.Y.Z` on this repository and two artifacts on Maven Central, both at
+A release of rakomi-java is a tag `vX.Y.Z` on this repository and three artifacts on Maven Central, all at
 version `X.Y.Z`:
 
 - `com.rakomi:rakomi-jvm`
 - `com.rakomi:rakomi-android`
+- `com.rakomi:rakomi-android-compose`
 
 Every file Maven Central serves for these artifacts (the JAR or AAR, the POM, the Gradle module metadata, the
 sources and javadoc JARs) has a detached OpenPGP signature next to it (`<file>.asc`) and published checksums.
@@ -40,7 +41,8 @@ echo "$(cat "rakomi-jvm-$VERSION.jar.sha1")  rakomi-jvm-$VERSION.jar" | sha1sum 
 ```
 
 `gpg --verify` must report a good signature, and the key fingerprint it prints must be the one in the table above.
-For `rakomi-android` use the same commands with `rakomi-android` and `.aar` in place of `rakomi-jvm` and `.jar`.
+For `rakomi-android` and `rakomi-android-compose` use the same commands with that name and `.aar` in place of
+`rakomi-jvm` and `.jar`.
 
 ## What this proves, and what it does not
 
