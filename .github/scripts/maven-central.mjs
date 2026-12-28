@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The Maven Central half of publish.yml: bundle the signed artifacts the Gradle build staged, upload the bundle
-// through the Central Portal publisher API, wait for the deployment, then read both artifacts back from
+// through the Central Portal publisher API, wait for the deployment, then read the artifacts back from
 // repo1.maven.org and compare them with what was built (bytes, published checksum, signature).
 //
 //   node .github/scripts/maven-central.mjs bundle    --staging <dir> --version <v> --out <zip>
@@ -22,16 +22,16 @@ import { join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const GROUP_PATH = 'com/rakomi'
-export const ARTIFACTS = Object.freeze(['rakomi-jvm', 'rakomi-android'])
+export const ARTIFACTS = Object.freeze(['rakomi-jvm', 'rakomi-android', 'rakomi-android-compose'])
 export const PORTAL = 'https://central.sonatype.com/api/v1/publisher'
 export const CENTRAL = 'https://repo1.maven.org/maven2'
 const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
 export class CentralError extends Error {}
 
-/** The main file of an artifact: the AAR for the Android module, the JAR otherwise. */
+/** The main file of an artifact: the AAR for an Android module, the JAR otherwise. */
 export function mainExtension(artifact) {
-  return artifact === 'rakomi-android' ? 'aar' : 'jar'
+  return artifact.startsWith('rakomi-android') ? 'aar' : 'jar'
 }
 
 /** The files a published artifact version must carry (without signatures and checksums). */

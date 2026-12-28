@@ -2,7 +2,7 @@ name: Publish (Maven Central)
 
 # Runs on a release tag created by release-tag.yml (`v` followed by the SemVer of the release). It proves the
 # tag commit is the reviewed head of a merged pull request, checks its commit identity and scans its tree for
-# secrets, then builds both artifacts (rakomi-jvm and rakomi-android), signs them, uploads them to Maven Central
+# secrets, then builds the artifacts (rakomi-jvm, rakomi-android, rakomi-android-compose), signs them, uploads them to Maven Central
 # through the Central Portal API and reads them back from repo1.maven.org, verifying bytes, checksums and
 # signatures against what was built. It never creates or moves a tag.
 #
@@ -117,10 +117,10 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      # Builds and tests both modules, then writes the signed publications (artifacts, sources and javadoc jars,
+      # Builds and tests every module, then writes the signed publications (artifacts, sources and javadoc jars,
       # POM, module metadata, `.asc` signatures, checksums) into a local Maven repository. The signing key is read
       # from the environment by the build and kept in memory; nothing is written to disk.
-      - name: Build, test, sign and stage both artifacts
+      - name: Build, test, sign and stage the artifacts
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
@@ -146,9 +146,9 @@ jobs:
           MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
         run: node .github/scripts/maven-central.mjs await --id "${DEPLOYMENT_ID}"
 
-      # Reads rakomi-jvm and rakomi-android back from repo1.maven.org and compares them with the build: the
+      # Reads every artifact back from repo1.maven.org and compares them with the build: the
       # bytes, the published SHA-1 and the signature, which must be by the key named in VERIFY.md.
-      - name: Read both artifacts back from Maven Central and verify them
+      - name: Read the artifacts back from Maven Central and verify them
         env:
           VERSION: ${{ needs.reviewed.outputs.version }}
           RELEASE_KEY_FINGERPRINT: ${{ vars.RELEASE_KEY_FINGERPRINT }}
